@@ -12,8 +12,10 @@ import (
 	"emperror.dev/errors"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/versions"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
-	"github.com/docker/docker/errdefs"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errhttp"
 
 	"github.com/pterodactyl/wings/config"
 )
@@ -49,7 +51,7 @@ func configure(c *client.Client) {
 // a large number of requests to this endpoint are spawned by Wings, and the
 // standard "encoding/json" shows its performance woes badly even with single
 // containers running.
-func (e *Environment) ContainerInspect(ctx context.Context) (types.ContainerJSON, error) {
+func (e *Environment) ContainerInspect(ctx context.Context) (container.InspectResponse, error) {
 	configure(e.client)
 
 	// Support feature flagging of this functionality so that if something goes
@@ -59,7 +61,7 @@ func (e *Environment) ContainerInspect(ctx context.Context) (types.ContainerJSON
 		return e.client.ContainerInspect(ctx, e.Id)
 	}
 
-	var st types.ContainerJSON
+	var st container.InspectResponse
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/containers/"+e.Id+"/json", nil)
 	if err != nil {
 		return st, errors.WithStack(err)
@@ -75,10 +77,12 @@ func (e *Environment) ContainerInspect(ctx context.Context) (types.ContainerJSON
 	res, err := e.client.HTTPClient().Do(req)
 	if err != nil {
 		if res == nil {
-			return st, errdefs.Unknown(err)
+			return st, cerrdefs.ErrUnknown.WithMessage(err.Error())
 		}
 		_ = res.Body.Close()
-		return st, errdefs.FromStatusCode(err, res.StatusCode)
+		if base := errhttp.ToNative(res.StatusCode); base != nil {
+			return st, errors.Wrap(base, err.Error())
+		}
 	}
 	defer res.Body.Close()
 
@@ -87,7 +91,10 @@ func (e *Environment) ContainerInspect(ctx context.Context) (types.ContainerJSON
 		return st, errors.Wrap(err, "failed to read response body from Docker")
 	}
 	if err := parseErrorFromResponse(res, body); err != nil {
-		return st, errdefs.FromStatusCode(err, res.StatusCode)
+		if base := errhttp.ToNative(res.StatusCode); base != nil {
+			return st, errors.Wrap(base, err.Error())
+		}
+		return st, errors.WithStack(err)
 	}
 	if err := json.Unmarshal(body, &st); err != nil {
 		return st, errors.WithStack(err)
